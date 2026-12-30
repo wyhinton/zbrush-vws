@@ -4,8 +4,8 @@ Read and write ZBrush ZAppLink views files (`.vws`), the files written by
 **Document > ZAppLink Properties > Save Views**.
 
 The format is undocumented. The description below was reverse engineered from
-38 real files. All of them decode cleanly, and reading then writing a file
-gives back the same bytes.
+38 real files and then checked against ZBrush 2026.1. All of them decode
+cleanly, and reading then writing a file gives back the same bytes.
 
 ## Usage
 
@@ -34,6 +34,11 @@ print(front.stored, front.pos, front.scale, front.rot)
 
 views[0].rot = (0.0, 45.0, 0.0)
 write_vws("MyProject_VIEWS.vws", views)
+
+# Store a view from a ZBrush transform, filling its paired slot like ZBrush does
+from vws_format import View, store, SLOT_NAMES
+transform = [1080, 1920, 0, 400, 400, 400, 0, 90, 0]   # get_transform() output
+store(views, SLOT_NAMES.index("Left"), View.from_transform(transform, 2160, 3840))
 ```
 
 ## File format
@@ -44,24 +49,60 @@ slot is **10 little-endian float32 values** (40 bytes).
 | Float | Meaning |
 |---|---|
 | 0–1 | X/Y canvas position as a fraction of document width/height (0.5 = centre) |
-| 2 | Z position (depth), not normalised |
-| 3–5 | Scale X/Y/Z (always equal in the samples), normalised to the document |
+| 2 | Z position (depth). 0.0 in every file seen so far |
+| 3–5 | Scale X/Y/Z: ZBrush's transform scale divided by the document **width** |
 | 6–8 | Rotation X/Y/Z, Euler degrees, wrapped to (-180, 180] |
 | 9 | Flag: `1.0` = slot stored. An empty slot is all zeros. |
 
-Slots come in pairs: 0/1, 2/3, 4/5, 6/7. When a view is stored, the opposite
-view is usually written next to it with the same position and scale and a
-rotation of `(rx, ry ± 180, rz + 180)`.
+Position, scale and rotation map directly onto ZBrush's transform
+(`zbrush.commands.get_transform()` / ZScript `TransformGet`), so
+`View.from_transform()` and `View.to_transform()` convert both ways.
 
-### Not yet confirmed
+### Slots
 
-- **Slot names.** The code labels the slots Front, Back, Left, Right, Top,
-  Bottom, Custom1, Custom2. This is a guess based on the pairing and on ±90°
-  rotations in slots 2/3. It has not been checked against ZBrush.
-- **Scale units.** Scale is a document-relative value, but it is not known
-  whether it is divided by the width, the height, or something else.
-- **Z units.** These are assumed to be the same raw units as ZBrush's
-  `TransformGet` Z position.
+Verified in ZBrush 2026.1 by storing a known transform with each button in
+**Document > ZAppLink Properties** and saving:
+
+| Slot | View | ZBrush button | Pair |
+|---|---|---|---|
+| 0 | Front | Front | 1 |
+| 1 | Back | Back | 0 |
+| 2 | Right | Rght | 3 |
+| 3 | Left | Left | 2 |
+| 4 | Top | Top | 5 |
+| 5 | Bottom | Botm | 4 |
+| 6 | Custom 1 | Cust1 | none |
+| 7 | Custom 2 | Cust2 | none |
+
+Storing a Front/Back, Right/Left or Top/Bottom view also stores its pair, with
+the same position and scale and a rotation of `(rx, ry + 180, rz + 180)`.
+`store()` does the same. The custom slots are independent.
+
+Behaviour of the buttons, for anyone scripting them:
+
+- The clickable button is `Document:ZAppLink Properties:<Name>:<Name>`
+  (for example `...:Front:Front`). `...:<Name>` on its own reads 1 when the slot
+  is stored and 0 when it is empty.
+- Clicking an empty slot stores the current view. Clicking a stored slot moves
+  the camera to it.
+- **Load Views** replaces all 8 slots, so loading an all-zero file clears them.
+- **Save Views** and **Load Views** always open a file dialog. They ignore
+  `set_next_filename` / `FileNameSetNext`.
+
+`tests/data` holds files written by ZBrush during these checks, and
+`tests/test_vws_format.py` checks the module against them:
+
+```sh
+python -m unittest discover tests
+```
+
+### Not confirmed
+
+- **Z position.** ZBrush's `set_transform` does not change Z, so it could not be
+  tested. It is assumed to be stored unchanged.
+- **Landscape documents.** The checks used a portrait 2160 x 3840 document, so
+  "divided by the width" has not been told apart from "divided by the shorter
+  side".
 
 Corrections and more sample files are welcome. Please open an issue or a pull request.
 
